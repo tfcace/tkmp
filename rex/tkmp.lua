@@ -8,20 +8,31 @@
 -- second press replaces that split instead of stacking another. Inside tkmp,
 -- q closes it.
 --
+-- A program that already knows the file skips the screen and names it:
+--
+--   rex do tkmp_open path=notes/plan.md
+--
 -- In init.lua:
 --
 --   require("tkmp").setup{ key = "cmd+shift+m" }
 --
--- setup takes key (false for no key; the action "tkmp_open" is always in the
--- command palette), bin (the tkmp binary) and width (the split's share of
--- the space, 0.5).
+-- Options, all optional:
+--   key    bind the action to this key. Without it no key is bound; the
+--          action "tkmp_open" is always in the command palette.
+--   bin    the tkmp binary. Without it, the one shipped beside this file is
+--          used, else ~/.cargo/bin/tkmp, else ~/.local/bin/tkmp.
+--   width  the split's share of the space (0.5).
 
 local M = {
-  bin = os.getenv("HOME") .. "/.cargo/bin/tkmp",
   width = 0.5,
 }
 
 local T = "com.superlogical.terminal"
+
+-- A release archive ships the binary beside this file, as lua/tkmp.lua and
+-- bin/tkmp in one folder. A copy of this file on its own has no such folder.
+local HERE = debug.getinfo(1, "S").source:gsub("^@", "")
+local BUNDLE = HERE:match("^(.*)/lua/tkmp%.lua$") or HERE:match("^(.*)/lua/tkmp/init%.lua$")
 
 -- The split tkmp opened last, so a second press replaces it.
 local last
@@ -48,6 +59,21 @@ local function exists(path)
     return true
   end
   return false
+end
+
+-- The tkmp binary: the one setup was given, else the first that exists of
+-- the bundled one, cargo's and ~/.local/bin's. It's looked up on each press,
+-- so installing tkmp after Rex loaded this file needs no reload.
+local function binary()
+  if M.bin then return M.bin end
+  local home = os.getenv("HOME") or ""
+  local cargo = home .. "/.cargo/bin/tkmp"
+  local candidates = { cargo, home .. "/.local/bin/tkmp" }
+  if BUNDLE then table.insert(candidates, 1, BUNDLE .. "/bin/tkmp") end
+  for _, p in ipairs(candidates) do
+    if exists(p) then return p end
+  end
+  return cargo
 end
 
 local function unescape_url(s)
@@ -164,11 +190,9 @@ local function copied_path(cwd)
   if is_markdown(s) then return resolve(s, cwd), count end
 end
 
-function M.open(ctx)
-  local block = ctx.block_id
-  if not block then
-    return nil, "no terminal is focused"
-  end
+-- The .md file the screen points at: the copied link if it's on screen,
+-- else the path nearest the cursor.
+local function on_screen(block, cwd)
   local text, err = rex.block.call(T, "format", { block_id = block, format = "text" })
   if not text then
     return nil, err
@@ -190,7 +214,6 @@ function M.open(ctx)
   local total = select(2, (vt and content or text.content):gsub("\n", "")) + 1
   local cursor = total - (size.rows or 0) + screen_row
 
-  local cwd = cwd_of(block)
   local copied, count = copied_path(cwd)
   local path = M.find(text.content, cursor, cwd, links, copied)
   if not path then
@@ -199,10 +222,33 @@ function M.open(ctx)
   if copied and canon(path) == canon(copied) then
     used_count = count
   end
+  return path
+end
+
+-- Opens tkmp beside ctx.block_id. args.path names the file: a path
+-- (relative ones are relative to the block's directory), a file:// URL, or
+-- either with a :line suffix. Without it, the file is read off the screen.
+function M.open(ctx, args)
+  local block = ctx.block_id
+  if not block then
+    return nil, "no terminal is focused"
+  end
+  local cwd = cwd_of(block)
+  local given = args and args.path
+  local path, err
+  if given and given ~= "" then
+    path = resolve(given, cwd) or resolve(clean(given), cwd)
+    if not path then err = "no such file: " .. given end
+  else
+    path, err = on_screen(block, cwd)
+  end
+  if not path then
+    return nil, err
+  end
 
   local layout = rex.layout.block{
     flavor = "com.superlogical.terminal.shell",
-    options = { command = { M.bin, path }, shell = "none", cwd = cwd },
+    options = { command = { binary(), path }, shell = "none", cwd = cwd },
   }
   if last and last ~= block then
     rex.call("block.close", { session_id = ctx.session_id, block_id = last })
@@ -228,13 +274,19 @@ function M.setup(opts)
   rex.action{
     name = "tkmp_open",
     title = "tkmp: preview the markdown file on screen",
-    description = "Open the copied .md link, or the .md file nearest the cursor, in tkmp beside this block",
+    description = "Open the copied .md link, or the .md file nearest the cursor, in tkmp beside this block. With path, open that file instead",
     category = "tkmp",
     keywords = "markdown preview mermaid view",
-    run = function(ctx) return M.open(ctx) end,
+    args = { path = "string?" },
+    run = function(ctx, args)
+      local res, err = M.open(ctx, args)
+      -- A caller that named a file needs to hear that it didn't open.
+      if not res and args.path then error("tkmp: " .. tostring(err), 0) end
+      return res
+    end,
   }
-  if opts.key ~= false then
-    rex.bind(opts.key or "cmd+shift+m", function(ctx)
+  if opts.key then
+    rex.bind(opts.key, function(ctx)
       local ok, err = M.open(ctx)
       if not ok then rex.log("warn", "tkmp: " .. tostring(err)) end
       return true

@@ -1,0 +1,94 @@
+name: release
+
+# Builds tkmp for each platform. On a version tag (v0.1.0) it also publishes
+# the archives and their checksums as a GitHub release, which is what
+# `rexpkg install tkmp` downloads. Run it by hand from the Actions tab to
+# build and test every platform without publishing anything.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+
+jobs:
+  build:
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: aarch64-apple-darwin, os: darwin, arch: arm64, native: true }
+          # Cross-compiled on Apple silicon; the binary runs under Rosetta for the smoke test.
+          - { runner: macos-15, target: x86_64-apple-darwin, os: darwin, arch: amd64, native: false }
+          # 22.04 keeps the glibc the binaries need old enough for most distributions.
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, os: linux, arch: amd64, native: true }
+          - { runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, os: linux, arch: arm64, native: true }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the tag against Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG doesn't match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+
+      - name: Test
+        if: matrix.native
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke test
+        run: |
+          bin=target/${{ matrix.target }}/release/tkmp
+          "$bin" --version
+          "$bin" bench examples/tour.md
+
+      - name: Package
+        run: scripts/package-release.sh target/${{ matrix.target }}/release/tkmp "$TAG" ${{ matrix.os }} ${{ matrix.arch }} dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tkmp-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: dist
+        run: |
+          sha256sum tkmp-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/tkmp-*.tar.gz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes

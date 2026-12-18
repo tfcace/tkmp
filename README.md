@@ -18,27 +18,57 @@ What makes it different from glow and mdcat:
 
 ## Install
 
+In Rex, with [rexpkg](https://github.com/bedirhangull/rexpkg) (once tkmp is listed in the [plugin registry](https://github.com/bedirhangull/rex-plugin-registry)):
+
+```sh
+rexpkg install tkmp
+```
+
+That downloads the build for your machine from the latest [release](https://github.com/tfcace/tkmp/releases), checks it against the release's checksums, links `tkmp` into `~/.local/bin`, and sets up the Rex key described below.
+
+Without rexpkg, build it with cargo:
+
 ```sh
 cargo install --git https://github.com/tfcace/tkmp
 ```
 
-Or `cargo install --path .` from a clone.
+Or `cargo install --path .` from a clone. The releases also have prebuilt archives for macOS and Linux, on arm64 and x86-64, with the binary in `bin/tkmp`.
 
 A single binary of about 6 MB, with the fonts and Pele embedded. It needs no Node, no browser and no system fonts (it uses system fonts only for text the embedded fonts can't draw, such as Hebrew or emoji in diagram labels).
 
 ## Open from Rex with a key
 
-`rex/tkmp.lua` binds a key that finds the `.md` path nearest the cursor in the focused block (in `ls` output, an agent's transcript, a link's target) and opens it in tkmp beside that block. Pressing it again replaces that split, and `q` closes it.
+`rex/tkmp.lua` is a Rex plugin. It adds an action that finds the `.md` path nearest the cursor in the focused block (in `ls` output, an agent's transcript, a link's target) and opens it in tkmp beside that block. Running it again replaces that split, and `q` closes it.
+
+`rexpkg install tkmp` sets it up and binds Cmd+Shift+M. With rexpkg, the options below go in `~/.config/rex/rexpkg/options.lua`, under `tkmp`.
+
+To set it up by hand, install the binary as above, then:
 
 ```sh
-cp rex/tkmp.lua ~/.config/rex/
+curl -fsSL -o ~/.config/rex/tkmp.lua https://raw.githubusercontent.com/tfcace/tkmp/main/rex/tkmp.lua
 echo 'require("tkmp").setup{ key = "cmd+shift+m" }' >> ~/.config/rex/init.lua
 rex config reload
 ```
 
+`setup` takes these options, all of them optional:
+
+| Option | Default | What it sets |
+|---|---|---|
+| `key` | none | The key to bind. Without it no key is bound. |
+| `bin` | found on its own | The tkmp binary. Without it, the plugin uses the one rexpkg installed beside it, else `~/.cargo/bin/tkmp`, else `~/.local/bin/tkmp`. |
+| `width` | `0.5` | The split's share of the space. |
+
 To pick a file when several are on screen, right-click its link, choose Copy Link, then press the key. The copied path wins if it's also on screen, and each copy counts once, so the next press goes back to the nearest path. Copy Link only appears on text Rex treats as a link, such as absolute paths and OSC 8 links, not a bare name like `notes.md`.
 
-The action is also in the command palette as "tkmp: preview the markdown file on screen". Clicking a link can't open tkmp yet: Rex opens clicked file links in the macOS default app, and scripts can't intercept them.
+The action is also in the command palette as "tkmp: preview the markdown file on screen". A program that already knows the file can skip the screen and name it:
+
+```sh
+rex do tkmp_open path=notes/plan.md
+```
+
+Clicking a link can't open tkmp yet: Rex opens clicked file links in the macOS default app, and scripts can't intercept them.
+
+The plugin is tested with Rex for Mac. Each time it runs, it reads the focused terminal's text and scrollback, checks which of the `.md` paths in it exist on disk, reads the clipboard by running `/usr/bin/osascript` (on macOS only; elsewhere the Copy Link step does nothing), and starts `tkmp` in a new split. It writes nothing.
 
 ## Keys
 
